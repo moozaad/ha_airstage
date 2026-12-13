@@ -7,6 +7,8 @@ from dataclasses import dataclass
 import pyairstage.airstageApi as airstage_api
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
+from .service import LocalDiagnostics
+
 
 @dataclass
 class AirstageData:
@@ -14,3 +16,4 @@ class AirstageData:
 
     coordinator: DataUpdateCoordinator
     api: airstage_api.AirstageApi
+    diagnostics: LocalDiagnostics | None = None

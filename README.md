@@ -11,6 +11,16 @@ Connects your Fujitsu Airstage air conditioner to Home Assistant.
 [!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://www.buymeacoffee.com/danielkaldheim)
 
 
+## Local diagnostics
+
+Local entries expose the reported error code and, when available, indoor main and EEPROM versions. The optional **Consumption counter (raw)** uses the existing poll. Its unit and electrical coverage are unknown. Keep it out of Energy.
+
+On compatible heads, open the device in Home Assistant and enable the desired disabled diagnostic entities. Compressor frequency, current, fan feedback and service temperatures are raw adapter values. They have no assigned engineering units or long-term statistics. Discovery adds one read per local setup. Further service reads only run with enabled service entities while the reporting head is on.
+
+The first numeric sample is a baseline. A change or a blank followed by a number makes that field available. The `last_observed_refresh` attribute records when the integration saw that evidence. Unchanged values expire after six minutes, even if a fan really is holding steady. Switching off the reporting head clears the readings even if other heads are running. A missing reading cannot establish that the outdoor unit is idle.
+
+For local temperature changes from off, enable **Turn on device before setting temperature** if automatic startup is wanted. The integration checks the requested mode and range first. Power, mode and target are separate commands, so the unit can briefly use its previous setting.
+
 ## Installation
 
 ### HACS Installation
