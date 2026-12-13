@@ -84,6 +84,16 @@ async def async_setup_entry(
         return
 
     pending = set(devices)
+    unsubscribe = None
+
+    @callback
+    def stop_discovery() -> None:
+        """Remove the temporary listener once, on recovery or entry unload."""
+        nonlocal unsubscribe
+        pending.clear()
+        if unsubscribe is not None:
+            unsubscribe()
+            unsubscribe = None
 
     @callback
     def add_discovered_sensors() -> None:
@@ -108,13 +118,12 @@ async def async_setup_entry(
                     for key, label in labels.items()
                 ]
             )
-        pending.clear()
+        stop_discovery()
 
     add_discovered_sensors()
     if pending:
-        config_entry.async_on_unload(
-            instance.coordinator.async_add_listener(add_discovered_sensors)
-        )
+        unsubscribe = instance.coordinator.async_add_listener(add_discovered_sensors)
+        config_entry.async_on_unload(stop_discovery)
 
 
 class AirstageDiagnostic(AirstageAcEntity, SensorEntity):

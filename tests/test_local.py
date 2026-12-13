@@ -60,6 +60,8 @@ class TestLocal(IsolatedAsyncioTestCase):
         self.assertLessEqual(len(self.api.get_parameters.call_args.args[0]), 20)
         self.parameters(iu_err_code="001", iu_pow_cons="0")
         entities = await self.sensors()
+        self.coordinator.async_add_listener.assert_not_called()
+        self.entry.async_on_unload.assert_not_called()
         self.assertEqual(
             set(entities),
             {*SERVICE_FIELDS, "iu_main_ver", "iu_err_code", "iu_pow_cons"},
@@ -120,19 +122,22 @@ class TestLocal(IsolatedAsyncioTestCase):
             await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
             self.assertEqual([e.key for e in entities], ["iu_err_code"])
             listener = self.coordinator.async_add_listener.call_args.args[0]
-            self.entry.async_on_unload.assert_called_once_with(
-                self.coordinator.async_add_listener.return_value
-            )
+            unsubscribe = self.coordinator.async_add_listener.return_value
+            unload = self.entry.async_on_unload.call_args.args[0]
             clock.return_value = 119
             await self.diagnostics.discover(self.api)
             listener()
+            unsubscribe.assert_not_called()
             self.api.get_parameters.assert_awaited_once()
             clock.return_value = 120
             await self.diagnostics.discover(self.api)
             listener()
+            unsubscribe.assert_called_once_with()
             clock.return_value = 300
             await self.diagnostics.discover(self.api)
             listener()
+            unload()
+            unsubscribe.assert_called_once_with()
             self.assertEqual(self.api.get_parameters.await_count, 2)
             self.assertCountEqual(
                 [e.key for e in entities],
@@ -140,6 +145,18 @@ class TestLocal(IsolatedAsyncioTestCase):
             )
             climate = AirstageAC(self.instance, "test", self.entry)
             self.assertEqual(climate._limits(HVACMode.HEAT), (17, 28))
+
+    async def test_unload_while_discovery_pending(self):
+        entities = []
+        await sensor.async_setup_entry(self.hass, self.entry, entities.extend)
+        listener = self.coordinator.async_add_listener.call_args.args[0]
+        unload = self.entry.async_on_unload.call_args.args[0]
+        unload()
+        # A callback already queued by the coordinator must not add entities.
+        self.diagnostics.metadata = {"iu_has_srv_mntr": 1}
+        listener()
+        self.coordinator.async_add_listener.return_value.assert_called_once_with()
+        self.assertEqual([e.key for e in entities], ["iu_err_code"])
 
     async def test_local_setup_and_poll_groups(self):
         """Exercise the actual ApiLocal payloads, without a network connection."""
