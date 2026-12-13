@@ -30,6 +30,7 @@ from .const import (
     DOMAIN,
 )
 from .models import AirstageData
+from .service import SERVICE_FIELDS, LocalDiagnostics
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -107,17 +108,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             },
         )
 
+        diagnostics = LocalDiagnostics()
+
         async def async_get():
             try:
-                return await apiLocal.get_devices()
+                devices = await apiLocal.get_devices()
             except (
                 TimeoutError,
                 ApiError,
                 aiohttp.ServerTimeoutError,
             ) as err:
+                diagnostics.clear()
                 raise UpdateFailed(
                     f"Connection error while connecting to {device_ip}: {err}"
                 ) from err
+            await diagnostics.discover(apiLocal)
+            await diagnostics.update(
+                apiLocal,
+                SERVICE_FIELDS.keys() & set(coordinator.async_contexts()),
+                devices.get(device_id, {}).get("parameters", []),
+            )
+            return devices
 
         coordinator = DataUpdateCoordinator(
             hass,
@@ -129,7 +140,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         await coordinator.async_config_entry_first_refresh()
 
-        hass.data[DOMAIN][entry.entry_id] = AirstageData(coordinator, apiLocal)
+        hass.data[DOMAIN][entry.entry_id] = AirstageData(
+            coordinator, apiLocal, diagnostics
+        )
 
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
