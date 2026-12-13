@@ -122,6 +122,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 raise UpdateFailed(
                     f"Connection error while connecting to {device_ip}: {err}"
                 ) from err
+            await diagnostics.discover(apiLocal)
             await diagnostics.update(
                 apiLocal,
                 SERVICE_FIELDS.keys() & set(coordinator.async_contexts()),
@@ -139,7 +140,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
         await coordinator.async_config_entry_first_refresh()
 
-        await diagnostics.discover(apiLocal)
         hass.data[DOMAIN][entry.entry_id] = AirstageData(
             coordinator, apiLocal, diagnostics
         )

@@ -11,7 +11,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory, UnitOfTemperature
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import slugify
 from pyairstage.constants import CAPABILITY_NOT_AVAILABLE, ACParameter
@@ -63,7 +63,7 @@ async def async_setup_entry(
                     )
                 )
 
-            if diagnostics := instance.diagnostics:
+            if instance.diagnostics:
                 entities.append(
                     AirstageDiagnostic(
                         instance, ac_key, "iu_err_code", "Reported error code"
@@ -78,18 +78,43 @@ async def async_setup_entry(
                             instance, ac_key, "iu_pow_cons", "Consumption counter (raw)"
                         )
                     )
-                for key, label in VERSIONS.items():
-                    if text_value(diagnostics.metadata.get(key)):
-                        entities.append(
-                            AirstageDiagnostic(instance, ac_key, key, label)
-                        )
-                if diagnostics.supported:
-                    for key, label in SERVICE_FIELDS.items():
-                        entities.append(
-                            AirstageDiagnostic(instance, ac_key, key, f"{label} (raw)")
-                        )
 
     async_add_entities(entities)
+    if not devices or not instance.diagnostics:
+        return
+
+    pending = set(devices)
+
+    @callback
+    def add_discovered_sensors() -> None:
+        """Register optional entities once, including after a failed first read."""
+        diagnostics = instance.diagnostics
+        if not pending or not diagnostics or not diagnostics.metadata:
+            return
+        labels = {
+            key: label
+            for key, label in VERSIONS.items()
+            if text_value(diagnostics.metadata.get(key))
+        }
+        if diagnostics.supported:
+            labels.update(
+                {key: f"{label} (raw)" for key, label in SERVICE_FIELDS.items()}
+            )
+        if labels:
+            async_add_entities(
+                [
+                    AirstageDiagnostic(instance, ac_key, key, label)
+                    for ac_key in pending
+                    for key, label in labels.items()
+                ]
+            )
+        pending.clear()
+
+    add_discovered_sensors()
+    if pending:
+        config_entry.async_on_unload(
+            instance.coordinator.async_add_listener(add_discovered_sensors)
+        )
 
 
 class AirstageDiagnostic(AirstageAcEntity, SensorEntity):
@@ -112,6 +137,8 @@ class AirstageDiagnostic(AirstageAcEntity, SensorEntity):
     @property
     def native_value(self) -> int | str | None:
         diagnostics = self.instance.diagnostics
+        if diagnostics is None:
+            return None
         if self.key in VERSIONS:
             return text_value(diagnostics.metadata.get(self.key))
         if self.key in SERVICE_FIELDS:
@@ -132,7 +159,8 @@ class AirstageDiagnostic(AirstageAcEntity, SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict:
-        if sample := self.instance.diagnostics.sample(self.key):
+        diagnostics = self.instance.diagnostics
+        if diagnostics and (sample := diagnostics.sample(self.key)):
             return {"last_observed_refresh": sample[1].isoformat()}
         return {}
 

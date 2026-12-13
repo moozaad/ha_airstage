@@ -205,8 +205,16 @@ class AirstageAC(AirstageAcEntity, ClimateEntity):
         #     return self.current_temperature
         return target_temp
 
-    def _limits(self, mode: HVACMode) -> tuple[float, float]:
+    def _limits(self, mode: HVACMode | None) -> tuple[float, float]:
         """Only narrow pyairstage's supported range with a valid limit pair."""
+        if mode not in HA_STATE_TO_FUJITSU or mode == HVACMode.FAN_ONLY:
+            raise ServiceValidationError("Select a temperature-controlled mode")
+        if mode == HVACMode.DRY:
+            # The adapter exposes no separate dry-mode limit pair.
+            return (
+                constants.ACConstants.DRY_MIN_TEMP,
+                constants.ACConstants.DRY_MAX_TEMP,
+            )
         operation = HA_STATE_TO_FUJITSU[mode].name.lower()
         default = (
             getattr(constants.ACConstants, f"{operation.upper()}_MIN_TEMP"),
@@ -224,26 +232,24 @@ class AirstageAC(AirstageAcEntity, ClimateEntity):
         return default
 
     def _local_limits(self) -> tuple[float, float]:
-        mode = self.hvac_mode
-        if mode in (HVACMode.OFF, HVACMode.FAN_ONLY):
-            # HA validates the displayed range before passing the requested mode.
-            limits = [
-                self._limits(m)
-                for m in (HVACMode.HEAT, HVACMode.COOL, HVACMode.HEAT_COOL)
-            ]
-            return min(lo for lo, _ in limits), max(hi for _, hi in limits)
-        return self._limits(mode)
+        # HA checks these bounds before forwarding a combined mode/target request.
+        limits = [
+            self._limits(mode)
+            for mode in HA_STATE_TO_FUJITSU
+            if mode != HVACMode.FAN_ONLY
+        ]
+        return min(lo for lo, _ in limits), max(hi for _, hi in limits)
 
     @property
     def min_temp(self) -> float | None:
-        """Return the minimum temperature for the current mode."""
+        """Return the minimum temperature accepted for preliminary validation."""
         if self.instance.diagnostics:
             return self._local_limits()[0]
         return self._ac.get_minimum_temperature() or constants.ACConstants.COOL_MIN_TEMP
 
     @property
     def max_temp(self) -> float | None:
-        """Return the maximum temperature for the current mode."""
+        """Return the maximum temperature accepted for preliminary validation."""
         if self.instance.diagnostics:
             return self._local_limits()[1]
         return self._ac.get_maximum_temperature() or constants.ACConstants.HEAT_MAX_TEMP
@@ -251,9 +257,10 @@ class AirstageAC(AirstageAcEntity, ClimateEntity):
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set new target temperature."""
         if self.instance.diagnostics:
-            await self._set_local_target(
-                kwargs.get(ATTR_HVAC_MODE), kwargs[ATTR_TEMPERATURE]
-            )
+            target = kwargs.get(ATTR_TEMPERATURE)
+            if not isinstance(target, (int, float)) or isinstance(target, bool):
+                raise ServiceValidationError("A numeric target temperature is required")
+            await self._set_local_target(kwargs.get(ATTR_HVAC_MODE), target)
             return
         if self._turn_on_before_set_temp and self.hvac_mode == HVACMode.OFF:
             await self.async_turn_on()
@@ -277,28 +284,35 @@ class AirstageAC(AirstageAcEntity, ClimateEntity):
             raise ServiceValidationError(
                 "Turn on the unit before setting a temperature"
             )
-        mode = requested or self.hvac_mode
+        mode = requested if requested is not None else self.hvac_mode
         if requested is None and off:
             saved = number(self.extra_state_attributes.get("op_mode"))
             mode = FUJITSU_TO_HA_STATE.get(constants.VALUE_TO_OPERATION_MODE.get(saved))
-        if mode not in HA_STATE_TO_FUJITSU or mode == HVACMode.FAN_ONLY:
-            raise ServiceValidationError("Select a temperature-controlled mode")
         low, high = self._limits(mode)
         if not low <= target <= high or not low <= round(target * 2) / 2 <= high:
             raise ServiceValidationError(
                 f"Target must be between {low} and {high} °C for {mode}"
             )
-        if off:
-            await ac.turn_on()
-            if not ac.get_device_on_off_state():
-                raise HomeAssistantError("Unit did not acknowledge power on")
-        if requested is not None and mode != self.hvac_mode:
-            await ac.set_operation_mode(HA_STATE_TO_FUJITSU[mode])
-        if FUJITSU_TO_HA_STATE.get(ac.get_operating_mode()) != mode:
-            raise HomeAssistantError("Unit did not acknowledge the selected mode")
-        await ac.set_target_temperature(target)
-        if ac.get_target_temperature() != round(target * 2) / 2:
-            raise HomeAssistantError("Unit did not acknowledge the target temperature")
+        try:
+            if off:
+                await ac.turn_on()
+                if not ac.get_device_on_off_state():
+                    raise HomeAssistantError("Unit did not acknowledge power on")
+            if (
+                requested is not None
+                and FUJITSU_TO_HA_STATE.get(ac.get_operating_mode()) != mode
+            ):
+                await ac.set_operation_mode(HA_STATE_TO_FUJITSU[mode])
+            if FUJITSU_TO_HA_STATE.get(ac.get_operating_mode()) != mode:
+                raise HomeAssistantError("Unit did not acknowledge the selected mode")
+            await ac.set_target_temperature(target)
+            if ac.get_target_temperature() != round(target * 2) / 2:
+                raise HomeAssistantError(
+                    "Unit did not acknowledge the target temperature"
+                )
+        finally:
+            # A failed sequence may still have changed power or mode.
+            await self.coordinator.async_request_refresh()
 
     @property
     def native_current_temperature(self) -> float | None:

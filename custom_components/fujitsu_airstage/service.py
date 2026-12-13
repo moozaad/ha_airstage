@@ -58,6 +58,7 @@ class LocalDiagnostics:
 
     def __init__(self) -> None:
         self.metadata: dict = {}
+        self._next_discovery = 0.0
         self._previous: dict[str, int | None] = {}
         self._observed: dict[str, tuple[float, datetime]] = {}
         self._next_read = 0.0
@@ -90,14 +91,20 @@ class LocalDiagnostics:
         return {}
 
     async def discover(self, api: ApiLocal) -> None:
-        """Read versions and limits once per setup, even while idle."""
-        self.metadata = await self._read(
-            api, [*VERSIONS, *LIMITS, "iu_has_srv_mntr", "iu_fan_rot1"]
-        )
+        """Retry empty or failed discovery on later coordinator polls, even at idle."""
+        if self.metadata or monotonic() < self._next_discovery:
+            return
+        keys = [*VERSIONS, *LIMITS, "iu_has_srv_mntr", "iu_fan_rot1"]
+        result = await self._read(api, keys)
+        if result.keys() & set(keys):
+            self.metadata = result
+        else:
+            self._next_discovery = monotonic() + 120
 
     def clear(self) -> None:
         self._previous.clear()
         self._observed.clear()
+        self._next_read = 0.0
 
     async def update(
         self, api: ApiLocal, enabled: set[str], parameters: list[dict]
@@ -109,12 +116,17 @@ class LocalDiagnostics:
         if not enabled or number(power) != 1:
             self.clear()
             return
+        for key in self._previous.keys() - enabled:
+            self._previous.pop(key)
+            self._observed.pop(key, None)
         if monotonic() < self._next_read:
             return
         result = await self._read(api, ["iu_onoff", *sorted(enabled)])
-        if number(result.get("iu_onoff")) != 1:
+        reported_power = number(result.get("iu_onoff"))
+        if reported_power != 1:
             self.clear()
-            self._next_read = monotonic() + 120
+            if reported_power != 0:
+                self._next_read = monotonic() + 120
             return
         self._next_read = monotonic() + 30
         self.observe(result, enabled)
